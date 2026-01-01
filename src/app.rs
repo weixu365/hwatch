@@ -331,8 +331,17 @@ impl App<'_> {
                 update_draw = false
             }
 
-            // get event
-            match self.rx.recv_timeout(Duration::from_millis(100)) {
+            // Poll for crossterm terminal events (keyboard, mouse, resize) in the main thread
+            // This must be done in the same thread where enable_raw_mode() was called
+            if crossterm::event::poll(Duration::from_millis(10))? {
+                let terminal_event = crossterm::event::read()?;
+                // Handle terminal event directly instead of sending through channel
+                self.get_event(terminal_event);
+                update_draw = true;
+            }
+
+            // get event from channel (for non-terminal events)
+            match self.rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(AppEvent::Redraw) => update_draw = true,
 
                 // Get terminal event.

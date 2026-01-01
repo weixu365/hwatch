@@ -14,6 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use flate2::{write::GzEncoder, read::GzDecoder};
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+#[cfg(unix)]
+use nix::unistd::{setpgid, Pid};
+
 // local module
 use crate::common;
 use crate::common::OutputMode;
@@ -200,11 +205,27 @@ impl ExecuteCommand {
 
         // exec command...
         let length = exec_commands.len();
-        let child_result = Command::new(&exec_commands[0])
+        let mut command = Command::new(&exec_commands[0]);
+        command
             .args(&exec_commands[1..length])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+            .stderr(Stdio::piped());
+
+        // On Unix, create a new process group to prevent the child from
+        // trying to control the terminal (important for interactive shells)
+        #[cfg(unix)]
+        unsafe {
+            command.pre_exec(|| {
+                // Create a new process group
+                setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::Other, e)
+                })?;
+                Ok(())
+            });
+        }
+
+        let child_result = command.spawn();
 
         // merge stdout and stderr
         let mut vec_output = Vec::new();
@@ -320,10 +341,26 @@ pub fn exec_after_command(shell_command: String, after_command: String, before: 
     let exec_commands = create_exec_cmd_args(false, shell_command, after_command);
     let length = exec_commands.len();
 
-    let _ = Command::new(&exec_commands[0])
+    let mut command = Command::new(&exec_commands[0]);
+    command
         .args(&exec_commands[1..length])
-        .env("HWATCH_DATA", json_data)
-        .spawn();
+        .stdin(Stdio::null())
+        .env("HWATCH_DATA", json_data);
+
+    // On Unix, create a new process group to prevent the child from
+    // trying to control the terminal (important for interactive shells)
+    #[cfg(unix)]
+    unsafe {
+        command.pre_exec(|| {
+            // Create a new process group
+            setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::Other, e)
+            })?;
+            Ok(())
+        });
+    }
+
+    let _ = command.spawn();
 }
 
 //
