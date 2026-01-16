@@ -1092,17 +1092,40 @@ impl App<'_> {
         }
 
         let mut selected = self.history_area.get_state_select();
+
+        // Determine if this is a partial result by checking the command result
+        let is_partial_result = match self.output_mode {
+            OutputMode::Output => self.results.get(&result_index).map(|r| r.command_result.is_partial).unwrap_or(false),
+            OutputMode::Stdout => self.results_stdout.get(&result_index).map(|r| r.command_result.is_partial).unwrap_or(false),
+            OutputMode::Stderr => self.results_stderr.get(&result_index).map(|r| r.command_result.is_partial).unwrap_or(false),
+        };
+
+        // For partial results: only add history on the FIRST partial result
+        // Check if history already has an entry with this result_index
+        // For complete results: always add history
         if is_push {
-            match self.output_mode {
-                OutputMode::Output => self.add_history(result_index, selected),
-                OutputMode::Stdout => {
-                    if is_update_stdout {
-                        self.add_history(result_index, selected)
+            let should_add_history = if is_partial_result {
+                // For partial results, only add history if we don't have an entry yet
+                !self.history_area.has_history_entry(result_index as u16)
+            } else {
+                // For complete results, check if a partial result already created a history entry
+                // If it did (for commands that stream output), don't add another one
+                // If it didn't (for commands that complete instantly), add one
+                !self.history_area.has_history_entry(result_index as u16)
+            };
+
+            if should_add_history {
+                match self.output_mode {
+                    OutputMode::Output => self.add_history(result_index, selected),
+                    OutputMode::Stdout => {
+                        if is_update_stdout {
+                            self.add_history(result_index, selected)
+                        }
                     }
-                }
-                OutputMode::Stderr => {
-                    if is_update_stderr {
-                        self.add_history(result_index, selected)
+                    OutputMode::Stderr => {
+                        if is_update_stderr {
+                            self.add_history(result_index, selected)
+                        }
                     }
                 }
             }
@@ -1115,7 +1138,7 @@ impl App<'_> {
         }
 
         if is_running_app {
-            // update WatchArea
+            // update WatchArea - always update for both partial and complete results
             self.set_output_data(selected);
         }
 
@@ -1131,10 +1154,22 @@ impl App<'_> {
         stdout_result_items: ResultItems,
         stderr_result_items: ResultItems,
     ) -> (usize, bool, bool, bool) {
-        let result_index = self.results.keys().max().unwrap_or(&0) + 1;
+        // If this is a partial result, update the latest entry instead of creating a new one
+        let result_index = if output_result_items.command_result.is_partial {
+            // Update existing latest result
+            get_results_latest_index(&self.results)
+        } else {
+            // Create new result entry
+            self.results.keys().max().unwrap_or(&0) + 1
+        };
         self.results.insert(result_index, output_result_items);
 
         // create result_stdout
+        let stdout_result_index = if stdout_result_items.command_result.is_partial {
+            get_results_latest_index(&self.results_stdout)
+        } else {
+            result_index
+        };
         let stdout_latest_index = get_results_latest_index(&self.results_stdout);
         let before_result_stdout = &self.results_stdout[&stdout_latest_index]
             .command_result
@@ -1144,10 +1179,15 @@ impl App<'_> {
         if before_result_stdout != result_stdout {
             is_stdout_update = true;
             self.results_stdout
-                .insert(result_index, stdout_result_items);
+                .insert(stdout_result_index, stdout_result_items);
         }
 
         // create result_stderr
+        let stderr_result_index = if stderr_result_items.command_result.is_partial {
+            get_results_latest_index(&self.results_stderr)
+        } else {
+            result_index
+        };
         let stderr_latest_index = get_results_latest_index(&self.results_stderr);
         let before_result_stderr = &self.results_stderr[&stderr_latest_index]
             .command_result
@@ -1157,7 +1197,7 @@ impl App<'_> {
         if before_result_stderr != result_stderr {
             is_stderr_update = true;
             self.results_stderr
-                .insert(result_index, stderr_result_items);
+                .insert(stderr_result_index, stderr_result_items);
         }
 
         // limit check

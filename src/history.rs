@@ -271,6 +271,19 @@ impl HistoryArea {
         );
     }
 
+    /// Check if a history entry with the given result index (num) already exists
+    pub fn has_history_entry(&self, result_index: u16) -> bool {
+        if self.data.len() > 1 {
+            self.data[1..]
+                .iter()
+                .any(|histories| {
+                    histories.iter().any(|h| h.num == result_index)
+                })
+        } else {
+            false
+        }
+    }
+
     ///
     pub fn reset_history_data(&mut self, data: Vec<Vec<History>>) {
         // @TODO: output mode切り替えでも使えるようにするため、indexを受け取るようにする

@@ -12,6 +12,7 @@ use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use flate2::{write::GzEncoder, read::GzDecoder};
 
 #[cfg(unix)]
@@ -49,6 +50,7 @@ impl CommandResultData {
             command: self.command.clone(),
             status: self.status,
             is_compress,
+            is_partial: false,  // Loaded results are complete
             output: vec![],
             stdout: vec![],
             stderr: vec![],
@@ -65,6 +67,7 @@ pub struct CommandResult {
     pub command: String,
     pub status: bool,
     pub is_compress: bool,
+    pub is_partial: bool,  // true if this is a partial result (command still running)
     pub output: Vec<u8>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -77,6 +80,7 @@ impl Default for CommandResult {
             command: String::default(),
             status: true,
             is_compress: false,
+            is_partial: false,
             output: vec![],
             stdout: vec![],
             stderr: vec![],
@@ -249,33 +253,102 @@ impl ExecuteCommand {
                 let arc_vec_stdout_clone = Arc::clone(&arc_vec_stdout);
                 let arc_vec_stderr_clone = Arc::clone(&arc_vec_stderr);
 
+                // Clone for streaming updates
+                let tx_stream = self.tx.clone();
+                let command_str_stream = command_str.clone();
+                let is_compress_stream = self.is_compress;
+                let arc_vec_output_for_stream = Arc::clone(&arc_vec_output);
+                let arc_vec_stdout_for_stream = Arc::clone(&arc_vec_stdout);
+                let arc_vec_stderr_for_stream = Arc::clone(&arc_vec_stderr);
+
+                // Flag to control streaming thread
+                let streaming_active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                let streaming_active_clone = Arc::clone(&streaming_active);
+
                 // start stdout thread
                 let stdout_thread = thread::spawn(move || {
                     // Use BufReader to read child process stdout
                     let mut stdout = BufReader::new(child_stdout);
-                    let mut buf = Vec::new();
+                    let mut buf = vec![0u8; 8192]; // 8KB buffer
 
-                    // write to vector
-                    stdout.read_to_end(&mut buf).expect("Failed to read stdout");
-                    arc_vec_stdout_clone.lock().unwrap().extend_from_slice(&buf);
-                    arc_vec_output_stdout_clone.lock().unwrap().extend_from_slice(&buf);
+                    // Read incrementally and write to shared vectors immediately
+                    loop {
+                        match stdout.read(&mut buf) {
+                            Ok(0) => break, // EOF
+                            Ok(n) => {
+                                let data = &buf[..n];
+                                arc_vec_stdout_clone.lock().unwrap().extend_from_slice(data);
+                                arc_vec_output_stdout_clone.lock().unwrap().extend_from_slice(data);
+                            }
+                            Err(e) => {
+                                eprintln!("Error reading stdout: {}", e);
+                                break;
+                            }
+                        }
+                    }
                 });
 
                 // start stderr thread
                 let stderr_thread = thread::spawn(move || {
                     // Use BufReader to read child process stderr
                     let mut stderr = BufReader::new(child_stderr);
-                    let mut buf = Vec::new();
+                    let mut buf = vec![0u8; 8192]; // 8KB buffer
 
-                    // write to vector
-                    stderr.read_to_end(&mut buf).expect("Failed to read stderr");
-                    arc_vec_stderr_clone.lock().unwrap().extend_from_slice(&buf);
-                    arc_vec_output_stderr_clone.lock().unwrap().extend_from_slice(&buf);
+                    // Read incrementally and write to shared vectors immediately
+                    loop {
+                        match stderr.read(&mut buf) {
+                            Ok(0) => break, // EOF
+                            Ok(n) => {
+                                let data = &buf[..n];
+                                arc_vec_stderr_clone.lock().unwrap().extend_from_slice(data);
+                                arc_vec_output_stderr_clone.lock().unwrap().extend_from_slice(data);
+                            }
+                            Err(e) => {
+                                eprintln!("Error reading stderr: {}", e);
+                                break;
+                            }
+                        }
+                    }
+                });
+
+                // Streaming thread - periodically sends partial results
+                let streaming_thread = thread::spawn(move || {
+                    while streaming_active_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(500));
+
+                        // Get current output
+                        let output_data = arc_vec_output_for_stream.lock().unwrap().clone();
+                        let stdout_data = arc_vec_stdout_for_stream.lock().unwrap().clone();
+                        let stderr_data = arc_vec_stderr_for_stream.lock().unwrap().clone();
+
+                        // Send partial update if there's data
+                        if !output_data.is_empty() || !stdout_data.is_empty() || !stderr_data.is_empty() {
+                            let partial_result = CommandResult {
+                                timestamp: common::now_str(),
+                                command: command_str_stream.clone(),
+                                status: true,
+                                is_compress: is_compress_stream,
+                                is_partial: true,  // Mark as partial/incomplete
+                                output: vec![],
+                                stdout: vec![],
+                                stderr: vec![],
+                            }
+                            .set_output(output_data)
+                            .set_stdout(stdout_data)
+                            .set_stderr(stderr_data);
+
+                            let _ = tx_stream.send(AppEvent::OutputUpdate(partial_result));
+                        }
+                    }
                 });
 
                 // with thread stdout/stderr
                 stdout_thread.join().expect("Failed to join stdout thread");
                 stderr_thread.join().expect("Failed to join stderr thread");
+
+                // Stop streaming thread
+                streaming_active.store(false, std::sync::atomic::Ordering::Relaxed);
+                let _ = streaming_thread.join();
 
                 // Unwrap Arc, get MutexGuard and extract vector
                 vec_output = Arc::try_unwrap(arc_vec_output).unwrap().into_inner().unwrap();
@@ -305,6 +378,7 @@ impl ExecuteCommand {
             command: command_str,
             status,
             is_compress: self.is_compress,
+            is_partial: false,  // Final result is complete
             output: vec![],
             stdout: vec![],
             stderr: vec![],
