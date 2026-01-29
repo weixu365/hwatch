@@ -597,14 +597,30 @@ fn main() {
         let command: Vec<_> = command_line;
         let is_exec = m.get_flag("exec");
         let run_interval_ptr = shared_interval.clone();
-        let _ = thread::spawn(move || loop {
-            let run_interval = run_interval_ptr.read().expect("Non poisoned block");
-            let paused = run_interval.paused;
-            let interval = run_interval.interval;
-            drop(run_interval); // We manually drop here or else it locks anything else from reading/writing the interval
-            let mut time_to_sleep: f64 = interval;
+        let _ = thread::spawn(move || {
+            let mut next_run_at: Option<SystemTime> = None;
+            let max_sleep_step = Duration::from_millis(1000 * 10);
+            loop {
+                let run_interval = run_interval_ptr.read().expect("Non poisoned block");
+                let paused = run_interval.paused;
+                let interval = run_interval.interval;
+                drop(run_interval); // We manually drop here or else it locks anything else from reading/writing the interval
 
-            if !paused {
+                if paused {
+                    next_run_at = None;
+                    std::thread::sleep(max_sleep_step);
+                    continue;
+                }
+
+                let now = SystemTime::now();
+                if let Some(next) = next_run_at {
+                    if let Ok(time_to_next) = next.duration_since(now) {
+                        let sleep_time = time_to_next.min(max_sleep_step);
+                        std::thread::sleep(sleep_time);
+                        continue;
+                    }
+                }
+
                 // Create cmd..
                 let mut exe = exec::ExecuteCommand::new(tx.clone());
 
@@ -623,20 +639,14 @@ fn main() {
                 let before_start = SystemTime::now();
                 // Exec command
                 exe.exec_command();
-
-                if precise {
-                    let elapsed: f64 = SystemTime::now()
-                        .duration_since(before_start)
-                        .unwrap_or_default()
-                        .as_secs_f64();
-                    time_to_sleep = match elapsed > time_to_sleep {
-                        true => 0_f64,
-                        false => time_to_sleep - elapsed,
-                    };
-                }
+                let after_end = SystemTime::now();
+                let interval_duration = Duration::from_secs_f64(interval);
+                next_run_at = Some(if precise {
+                    before_start + interval_duration
+                } else {
+                    after_end + interval_duration
+                });
             }
-
-            std::thread::sleep(Duration::from_secs_f64(time_to_sleep));
         });
     }
 
