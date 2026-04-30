@@ -358,16 +358,17 @@ impl App<'_> {
                 Ok(AppEvent::HistoryUpdate(
                     (output_result_items, stdout_result_items, stderr_result_items),
                     is_running_app,
+                    content_changed,
                 )) => {
-                    let _exec_return = self.update_result(
+                    let _ = self.update_result(
                         output_result_items,
                         stdout_result_items,
                         stderr_result_items,
                         is_running_app,
+                        content_changed,
                     );
 
-                    // beep
-                    if _exec_return && self.is_beep {
+                    if content_changed && self.is_beep {
                         println!("\x07")
                     }
 
@@ -926,10 +927,7 @@ impl App<'_> {
             latest_result = self.results[&latest_num].command_result.clone();
         }
 
-        // check result diff
-        if latest_result == _result {
-            return false;
-        }
+        let content_changed = latest_result != _result;
 
         let stdout_latest_index = get_results_latest_index(&self.results_stdout);
         let stdout_latest_result = self.results_stdout[&stdout_latest_index]
@@ -963,6 +961,7 @@ impl App<'_> {
                         stderr_result_items,
                     ),
                     is_running_app,
+                    content_changed,
                 ));
             });
         } else {
@@ -979,6 +978,7 @@ impl App<'_> {
                 stdout_result_items,
                 stderr_result_items,
                 is_running_app,
+                content_changed,
             );
         }
 
@@ -992,6 +992,7 @@ impl App<'_> {
         stdout_result_items: ResultItems,
         stderr_result_items: ResultItems,
         is_running_app: bool,
+        content_changed: bool,
     ) -> bool {
         // check results.
         if self.results.is_empty() {
@@ -1001,7 +1002,7 @@ impl App<'_> {
             self.results_stderr.insert(0, stderr_result_items.clone());
         }
 
-        if !self.after_command.is_empty() && is_running_app {
+        if !self.after_command.is_empty() && is_running_app && content_changed {
             let after_command = self.after_command.clone();
 
             let results = self.results.clone();
@@ -1176,7 +1177,13 @@ impl App<'_> {
             .get_stdout();
         let result_stdout = &stdout_result_items.command_result.get_stdout();
         let mut is_stdout_update = false;
-        if before_result_stdout != result_stdout {
+        if stdout_result_items.command_result.is_partial {
+            if before_result_stdout != result_stdout {
+                is_stdout_update = true;
+                self.results_stdout
+                    .insert(stdout_result_index, stdout_result_items);
+            }
+        } else {
             is_stdout_update = true;
             self.results_stdout
                 .insert(stdout_result_index, stdout_result_items);
@@ -1194,7 +1201,13 @@ impl App<'_> {
             .get_stderr();
         let result_stderr = &stderr_result_items.command_result.get_stderr();
         let mut is_stderr_update = false;
-        if before_result_stderr != result_stderr {
+        if stderr_result_items.command_result.is_partial {
+            if before_result_stderr != result_stderr {
+                is_stderr_update = true;
+                self.results_stderr
+                    .insert(stderr_result_index, stderr_result_items);
+            }
+        } else {
             is_stderr_update = true;
             self.results_stderr
                 .insert(stderr_result_index, stderr_result_items);

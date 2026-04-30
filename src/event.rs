@@ -7,7 +7,8 @@ use crate::app::ResultItems;
 
 pub enum AppEvent {
     OutputUpdate(CommandResult),
-    HistoryUpdate((ResultItems, ResultItems, ResultItems), bool),
+    /// Second bool: `is_running_app`. Third: output changed vs previous run (beep / after-command).
+    HistoryUpdate((ResultItems, ResultItems, ResultItems), bool, bool),
     TerminalEvent(crossterm::event::Event),
     Redraw,
     ChangeFlagMouseEvent,

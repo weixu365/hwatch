@@ -113,18 +113,14 @@ impl Batch {
             latest_result = self.results[&latest_num].clone();
         }
 
-        // check result diff
-        // NOTE: ここで実行結果の差分を比較している // 0.3.12リリースしたら消す
-        if latest_result == _result {
-            return false;
-        }
+        let content_changed = latest_result != _result;
 
         // logging result.
         if !self.logfile.is_empty() {
             let _ = logging_result(&self.logfile, &latest_result);
         }
 
-        if !self.after_command.is_empty() {
+        if !self.after_command.is_empty() && content_changed {
             let after_command = self.after_command.clone();
 
             let results = self.results.clone();
@@ -151,7 +147,7 @@ impl Batch {
         // output result
         self.printout_result();
 
-        true
+        content_changed
     }
 
     ///
